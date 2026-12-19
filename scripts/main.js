@@ -11,6 +11,7 @@ import { ThemeManager } from './theme-manager.js';
 import { QuestTrackerApp } from './apps/quest-tracker.js';
 import { QuestNoteApp } from './apps/quest-note.js';
 import { SystemConfigApp } from './apps/system-config.js';
+import { registerTheming, isPrimaryGM } from './lib.js';
 
 // ── Theming registration (shared library) ─────────────────────────────────
 
@@ -44,8 +45,8 @@ function fontOverrides() {
   } catch { return {}; }
 }
 
-function registerLibTheming(lib) {
-  lib.theming.register({
+function registerLibTheming() {
+  registerTheming({
     moduleId: MODULE_ID,
     prefix: '--sqt-',
     windowClass: 'sqt-window',
@@ -57,13 +58,14 @@ function registerLibTheming(lib) {
 
 // ── Init ──────────────────────────────────────────────────────────────────
 
-// Foundry refuses to activate the module without its required lib, but guard
-// against odd states (lib disabled mid-session, load-order bugs) anyway.
+// The library's code is imported directly, but it also has to be ACTIVE: its
+// own init registers the family theme setting and stylesheet this module
+// relies on. Foundry refuses to activate the module without its required lib,
+// but guard against odd states (lib installed but disabled) anyway.
 let _libMissing = false;
 
 Hooks.once('init', () => {
-  const lib = game.modules.get(LIB_ID)?.api;
-  if (!lib) {
+  if (!game.modules.get(LIB_ID)?.active) {
     _libMissing = true;
     Hooks.once('ready', () => ui.notifications.error(
       `${MODULE_ID} requires the "Scorpious187's Module Library" (${LIB_ID}) module. ` +
@@ -76,11 +78,11 @@ Hooks.once('init', () => {
 
   registerSettings();
   registerHandlebarsHelpers();
-  registerLibTheming(lib);
+  registerLibTheming();
 
   // Fonts live in the system config; refresh the registration when it changes.
   Hooks.on('sqt.systemConfigChanged', () => {
-    registerLibTheming(lib);
+    registerLibTheming();
     ThemeManager.apply();
   });
 
@@ -106,9 +108,7 @@ Hooks.once('ready', async () => {
   // legacy theme setting so older sibling releases (which read it directly)
   // stay in sync. World write — primary GM only.
   Hooks.on('s187lib.themeChanged', (id) => {
-    const primaryGM = game.users.filter(u => u.isGM && u.active)
-      .sort((a, b) => a.id.localeCompare(b.id))[0];
-    if (game.user.id !== primaryGM?.id) return;
+    if (!isPrimaryGM()) return;
     if (game.settings.get(MODULE_ID, SETTINGS.THEME) !== id) {
       game.settings.set(MODULE_ID, SETTINGS.THEME, id);
     }
@@ -134,9 +134,7 @@ Hooks.once('ready', async () => {
 
       case SOCKET_TYPES.PLAYER_UPDATE: {
         // Player-initiated write — only the primary active GM executes it.
-        if (!game.user.isGM) break;
-        const firstGM = game.users.find(u => u.isGM && u.active);
-        if (game.user.id !== firstGM?.id) break;
+        if (!isPrimaryGM()) break;
         // Validate sender has sufficient role for objective toggling
         const sender = game.users.get(data.userId);
         const sysConfig = game.settings.get(MODULE_ID, SETTINGS.SYSTEM_CONFIG);

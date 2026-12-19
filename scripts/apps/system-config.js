@@ -1,5 +1,5 @@
 import { MODULE_ID, LIB_ID, SETTINGS, SOCKET_TYPES } from '../constants.js';
-import { SYSTEM_PRESETS, getSystemPreset, getSystemPresetList } from '../data/system-presets.js';
+import { getSystemPreset, getSystemPresetList } from '../data/system-presets.js';
 import { THEME_CATEGORIES, getTheme } from '../data/theme-presets.js';
 import { ThemeManager } from '../theme-manager.js';
 

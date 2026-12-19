@@ -1,4 +1,5 @@
-import { MODULE_ID, LIB_ID } from './constants.js';
+import { MODULE_ID } from './constants.js';
+import { ThemeManager as LibThemeManager } from './lib.js';
 
 /**
  * Thin delegate to the shared library's ThemeManager (scorpious187s-lib).
@@ -13,33 +14,25 @@ import { MODULE_ID, LIB_ID } from './constants.js';
  * font overrides) happens in main.js at init.
  */
 
-function libTheming() {
-  return game.modules.get(LIB_ID)?.api?.theming ?? null;
-}
-
 export class ThemeManager {
 
   /** Apply the family theme (or an explicit id) globally. */
   static apply(themeId) {
-    return libTheming()?.ThemeManager.apply(themeId);
+    return LibThemeManager.apply(themeId);
   }
 
   /** The active theme object from the shared catalog. */
   static current() {
-    return libTheming()?.ThemeManager.getActiveTheme() ?? null;
+    return LibThemeManager.getActiveTheme();
   }
 
   /** Apply the theme to a single application element. */
   static applyToElement(el, themeId) {
-    libTheming()?.ThemeManager.applyToElement(el, MODULE_ID, themeId);
+    LibThemeManager.applyToElement(el, MODULE_ID, themeId);
   }
 
   /** The family-wide active theme id (lib is the authority). */
   static activeThemeId() {
-    try {
-      return game.settings.get(LIB_ID, 'theme') || 'fantasy-parchment';
-    } catch {
-      return 'fantasy-parchment';
-    }
+    return LibThemeManager.activeThemeId();
   }
 }

@@ -40,7 +40,8 @@ export const SOCKET_TYPES = Object.freeze({
   QUEST_DELETED:  'questDeleted',
   REFRESH:        'refresh',
   SYNC_THEME:     'syncTheme',
-  PLAYER_UPDATE:  'playerUpdate',
+  PLAYER_TOGGLE:  'playerToggle',
+  PLAYER_DROP:    'playerDrop',
 });
 
 export const SETTINGS = Object.freeze({

@@ -1,5 +1,5 @@
 import { MODULE_ID, LIB_ID, SETTINGS, SOCKET_TYPES } from '../constants.js';
-import { SYSTEM_PRESETS, getSystemPreset, getSystemPresetList } from '../data/system-presets.js';
+import { getSystemPreset, getSystemPresetList } from '../data/system-presets.js';
 import { THEME_CATEGORIES, getTheme } from '../data/theme-presets.js';
 import { ThemeManager } from '../theme-manager.js';
 
@@ -55,6 +55,16 @@ const CUSTOM_VAR_GROUPS = [
   },
 ];
 
+/** This module's --sqt-* variable names → the library's --s187-* names. */
+const canonical = varName => '--s187-' + varName.slice('--sqt-'.length);
+
+/** A color input only takes #rrggbb; some themes use the short #rgb form. */
+function toHex6(color) {
+  if (/^#[0-9a-f]{6}$/i.test(color)) return color;
+  if (/^#[0-9a-f]{3}$/i.test(color)) return '#' + [...color.slice(1)].map(c => c + c).join('');
+  return '#888888';
+}
+
 const FONT_OPTIONS = [
   { value: '',                                                                   label: 'Theme Default' },
   { value: "'Palatino Linotype', 'Book Antiqua', Palatino, serif",               label: 'Palatino' },
@@ -103,11 +113,14 @@ export class SystemConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     },
   };
 
+  /** True once a custom color was edited, so saving should store them. */
+  _customEdited = false;
+
   async _prepareContext(options) {
     const ctx        = await super._prepareContext(options);
     const sysConfig  = game.settings.get(MODULE_ID, SETTINGS.SYSTEM_CONFIG);
     const themeId    = ThemeManager.activeThemeId();
-    const customVars = game.settings.get(MODULE_ID, SETTINGS.CUSTOM_THEME);
+    const customVars = game.settings.get(LIB_ID, 'customTheme') ?? {};
     const notifPrefs = game.settings.get(MODULE_ID, SETTINGS.NOTIFICATIONS);
 
     const currentPreset = getSystemPreset(sysConfig.preset);
@@ -142,14 +155,14 @@ export class SystemConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
     // Seed each custom color from the saved override, falling back to the
     // active theme's value so switching to Custom starts from a working palette.
-    // The shared catalog's vars use the canonical --s187-* names.
+    // Both use the library's --s187-* names; the library holds the saved colors,
+    // which its own theme editor may have changed too.
     const activeThemeVars = getTheme(themeId).vars ?? {};
-    const canonical = (varName) => '--s187-' + varName.slice('--sqt-'.length);
     const customVarGroups = CUSTOM_VAR_GROUPS.map(group => ({
       label: group.label,
       fields: group.fields.map(f => ({
         ...f,
-        value: customVars?.[f.varName] ?? activeThemeVars[canonical(f.varName)] ?? '#888888',
+        value: toHex6(customVars[canonical(f.varName)] ?? activeThemeVars[canonical(f.varName)]),
       })),
     }));
 
@@ -157,7 +170,6 @@ export class SystemConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       ...ctx,
       sysConfig,
       themeId,
-      customVars,
       notifPrefs,
       currency,
       fontHeading,
@@ -190,13 +202,23 @@ export class SystemConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       const picker = row.querySelector('.sqt-custom-var');
       const hex    = row.querySelector('.sqt-custom-var-hex');
       if (!picker || !hex) return;
-      picker.addEventListener('input', () => { hex.value = picker.value; });
+      picker.addEventListener('input', () => {
+        hex.value = picker.value;
+        this._customEdited = true;
+      });
       hex.addEventListener('change', () => {
         const v = hex.value.trim();
-        if (/^#[0-9a-fA-F]{6}$/.test(v)) picker.value = v;
-        else hex.value = picker.value; // revert invalid input
+        if (/^#[0-9a-fA-F]{6}$/.test(v)) {
+          picker.value = v;
+          this._customEdited = true;
+        } else hex.value = picker.value; // revert invalid input
       });
     });
+  }
+
+  _onClose(options) {
+    super._onClose(options);
+    ThemeManager.apply(); // drop a preview that was not saved
   }
 
   _fillFromPreset(presetId) {
@@ -219,12 +241,15 @@ export class SystemConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const row = document.createElement('div');
     row.className = 'sqt-currency-row';
     row.innerHTML = `
-      <input type="text" class="sqt-cur-key"   value="${key}"        placeholder="gp"   maxlength="8">
-      <input type="text" class="sqt-cur-label" value="${label}"      placeholder="Gold">
-      <input type="number" class="sqt-cur-conv" value="${conversion}" placeholder="1.0" step="0.01" min="0">
-      <button type="button" data-action="removeCurrency" class="sqt-icon-btn sqt-danger" title="Remove">
+      <input type="text" class="sqt-cur-key"   placeholder="gp"   maxlength="8">
+      <input type="text" class="sqt-cur-label" placeholder="Gold">
+      <input type="number" class="sqt-cur-conv" placeholder="1.0" step="0.01" min="0">
+      <button type="button" data-action="removeCurrency" class="sqt-icon-btn sqt-sm sqt-danger" title="Remove">
         <i class="fas fa-trash"></i>
       </button>`;
+    row.querySelector('.sqt-cur-key').value   = key;
+    row.querySelector('.sqt-cur-label').value = label;
+    row.querySelector('.sqt-cur-conv').value  = conversion;
     return row;
   }
 
@@ -249,14 +274,19 @@ export class SystemConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
         fontBody:           el.querySelector('#sqt-font-body')?.value        ?? '',
         minObjectiveRole:   parseInt(el.querySelector('#sqt-min-objective-role')?.value ?? '1', 10),
         dragPermission:     el.querySelector('#sqt-drag-permission')?.value  ?? 'gm',
+        autoShowTracker:    el.querySelector('#sqt-auto-tracker')?.checked   ?? false,
       },
       theme:   el.querySelector('#sqt-theme-select')?.value,
       notifs: {
         questNoteEnabled: el.querySelector('#sqt-note-enabled')?.checked ?? true,
-        autoShowTracker:  el.querySelector('#sqt-auto-tracker')?.checked ?? false,
       },
       customVars: this._gatherCustomVars(),
     };
+  }
+
+  /** Re-key { --sqt-*: value } onto the library's --s187-* names. */
+  _canonicalVars(vars) {
+    return Object.fromEntries(Object.entries(vars).map(([k, v]) => [canonical(k), v]));
   }
 
   _gatherCustomVars() {
@@ -274,27 +304,21 @@ export class SystemConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
   static async _onSave(event, target) {
     const data = this._gatherFormData();
 
-    await game.settings.set(MODULE_ID, SETTINGS.SYSTEM_CONFIG, {
-      preset:            data.system.preset,
-      xpEnabled:         data.system.xpEnabled,
-      currencyEnabled:   data.system.currencyEnabled,
-      currency:          data.system.currency,
-      fontHeading:       data.system.fontHeading,
-      fontBody:          data.system.fontBody,
-      minObjectiveRole:  data.system.minObjectiveRole,
-      dragPermission:    data.system.dragPermission,
-    });
+    await game.settings.set(MODULE_ID, SETTINGS.SYSTEM_CONFIG, data.system);
 
     await game.settings.set(MODULE_ID, SETTINGS.NOTIFICATIONS, data.notifs);
 
     // Save custom vars before theme so the onChange hook reads the latest custom vars.
     // The library's settings are the family-wide authority; this module's own
     // settings are kept as mirrors for older sibling releases that read them.
-    const canonicalVars = Object.fromEntries(
-      Object.entries(data.customVars).map(([k, v]) =>
-        ['--s187-' + k.slice('--sqt-'.length), v]));
-    await game.settings.set(LIB_ID, 'customTheme', canonicalVars);
-    await game.settings.set(MODULE_ID, SETTINGS.CUSTOM_THEME, data.customVars);
+    // Written only when edited or first put to use, and over what is there: the
+    // library's custom theme also holds values this window does not show.
+    const savedVars = game.settings.get(LIB_ID, 'customTheme') ?? {};
+    const firstUse  = data.theme === 'custom' && !Object.keys(savedVars).length;
+    if (this._customEdited || firstUse) {
+      await game.settings.set(LIB_ID, 'customTheme', { ...savedVars, ...this._canonicalVars(data.customVars) });
+      await game.settings.set(MODULE_ID, SETTINGS.CUSTOM_THEME, data.customVars);
+    }
 
     if (data.theme) {
       await game.settings.set(LIB_ID, 'theme', data.theme);
@@ -327,6 +351,9 @@ export class SystemConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   static _onPreviewTheme(event, target) {
     const themeId = this.element.querySelector('#sqt-theme-select')?.value;
-    if (themeId) ThemeManager.apply(themeId);
+    if (themeId === 'custom') {
+      const saved = game.settings.get(LIB_ID, 'customTheme') ?? {};
+      ThemeManager.previewVars({ ...saved, ...this._canonicalVars(this._gatherCustomVars()) });
+    } else if (themeId) ThemeManager.apply(themeId);
   }
 }

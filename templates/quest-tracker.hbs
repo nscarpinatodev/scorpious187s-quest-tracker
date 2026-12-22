@@ -21,6 +21,11 @@
     </nav>
 
     <div class="sqt-tabbar-actions">
+      <button type="button" data-action="toggleNotes" class="sqt-icon-btn"
+              aria-pressed="{{notesEnabled}}"
+              title="{{#if notesEnabled}}{{localize 'QUESTTRACKER.QuestNote.Mute'}}{{else}}{{localize 'QUESTTRACKER.QuestNote.Unmute'}}{{/if}}">
+        <i class="fas fa-{{#if notesEnabled}}bell{{else}}bell-slash{{/if}}"></i>
+      </button>
       {{#if isGM}}
         <button type="button" data-action="createQuest" class="sqt-icon-btn sqt-primary"
                 title="{{localize 'QUESTTRACKER.CreateQuest'}}">

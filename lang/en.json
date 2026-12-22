@@ -66,6 +66,7 @@
       "SplitCurrency": "Split currency evenly",
       "XPEach": "XP to each member",
       "NoActors": "No player-controlled actors found.",
+      "NoneSelected": "Select at least one party member to receive the rewards.",
       "RewardsApplied": "Rewards applied to {count} characters.",
       "RewardsAppliedFull": "Rewards from \"{quest}\" applied to {count} character(s).",
       "SelectRecipients": "Select recipients (XP & Currency):",
@@ -117,7 +118,7 @@
       "Notifications": {
         "Title": "Quest Notifications",
         "QuestNoteEnabled": "Enable Quest Note Popups",
-        "QuestNoteEnabledHint": "Show a themed popup when a quest becomes available.",
+        "QuestNoteEnabledHint": "Show you a themed popup when a quest changes. Each player has their own switch: the bell in the quest tracker.",
         "AutoShowActive": "Auto-show tracker for players",
         "AutoShowActiveHint": "Automatically open the quest tracker for players when a new quest becomes active."
       },
@@ -135,7 +136,9 @@
       "NewObjective": "New Objective",
       "Objectives": "Objectives",
       "Dismiss": "Dismiss",
-      "ViewTracker": "View Quest Log"
+      "ViewTracker": "View Quest Log",
+      "Mute": "Quest popups are on for you. Click to turn them off.",
+      "Unmute": "Quest popups are off for you. Click to turn them on."
     },
 
     "Status": {
@@ -157,6 +160,8 @@
 
     "Errors": {
       "QuestNotFound": "Quest not found.",
+      "NoGM": "A GM must be connected to save that.",
+      "RewardFailed": "Could not give {reward} to {actor}. See the console for details.",
       "CannotApplyRewards": "Cannot apply rewards for this system. Configure a system preset in settings.",
       "DragInvalidType": "This drop target does not accept {type} items."
     }

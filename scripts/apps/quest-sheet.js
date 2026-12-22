@@ -1,10 +1,13 @@
-import { MODULE_ID, QUEST_STATUS, DROP_TYPES, SETTINGS, SOCKET_TYPES, DEFAULT_QUEST_IMG } from '../constants.js';
+import { MODULE_ID, QUEST_STATUS, SETTINGS, SOCKET_TYPES } from '../constants.js';
 import { QuestStore } from '../data/quest-store.js';
 import { ThemeManager } from '../theme-manager.js';
 import { getSystemPreset } from '../data/system-presets.js';
-import { resolveUuid, confirmDialog } from '../helpers.js';
+import { canDropOnQuests, dropTypeFor, linkToQuest } from '../data/quest-links.js';
+import { confirmDialog, enrichDescription } from '../helpers.js';
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
+const { TextEditor, FormDataExtended } = foundry.applications.ux;
+const { FilePicker, ImagePopout } = foundry.applications.apps;
 
 export class QuestSheetApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
@@ -52,6 +55,12 @@ export class QuestSheetApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.questId = questId;
   }
 
+  /** True while the form holds edits that have not been saved yet. */
+  _dirty = false;
+
+  /** The quest's updatedAt as last shown or saved here. */
+  _seenUpdatedAt = null;
+
   get quest() { return QuestStore.get(this.questId); }
 
   get title() {
@@ -63,7 +72,8 @@ export class QuestSheetApp extends HandlebarsApplicationMixin(ApplicationV2) {
   async _prepareContext(options) {
     const ctx = await super._prepareContext(options);
     const quest = this.quest;
-    if (!quest) return { ...ctx, missing: true };
+    if (!quest) return { ...ctx, missing: true, themeId: ThemeManager.activeThemeId() };
+    this._seenUpdatedAt = quest.updatedAt;
 
     const sysConfig = game.settings.get(MODULE_ID, SETTINGS.SYSTEM_CONFIG);
     const preset    = getSystemPreset(sysConfig.preset);
@@ -71,11 +81,6 @@ export class QuestSheetApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
     const minObjectiveRole = sysConfig.minObjectiveRole ?? 1;
     const canToggleObjective = game.user.isGM || game.user.role >= minObjectiveRole;
-
-    const dragPermission = sysConfig.dragPermission ?? 'gm';
-    const canDrop = game.user.isGM
-      || dragPermission === 'player'
-      || (dragPermission === 'trusted' && game.user.role >= CONST.USER_ROLES.TRUSTED);
 
     // Resolve journal entries and enrich their text pages for inline display
     const journalContent = [];
@@ -87,7 +92,7 @@ export class QuestSheetApp extends HandlebarsApplicationMixin(ApplicationV2) {
       for (const page of pages) {
         if (page.type === 'text') {
           const raw  = page.text?.content ?? '';
-          const html = await TextEditor.enrichHTML(raw, { async: true });
+          const html = await TextEditor.implementation.enrichHTML(raw);
           enrichedPages.push({
             uuid:       page.uuid,
             name:       page.name,
@@ -109,7 +114,8 @@ export class QuestSheetApp extends HandlebarsApplicationMixin(ApplicationV2) {
       quest,
       isGM: game.user.isGM,
       lootRollerActive,
-      themeId: game.settings.get(MODULE_ID, SETTINGS.THEME),
+      themeId: ThemeManager.activeThemeId(),
+      description: game.user.isGM ? '' : await enrichDescription(quest.description),
       statusOptions: Object.values(QUEST_STATUS).map(s => ({
         value: s,
         label: game.i18n.localize(`QUESTTRACKER.Status.${s}`),
@@ -119,7 +125,7 @@ export class QuestSheetApp extends HandlebarsApplicationMixin(ApplicationV2) {
       currencyEnabled:    sysConfig.currencyEnabled ?? preset.currencyEnabled,
       currency,
       canToggleObjective,
-      canDrop,
+      canDrop: canDropOnQuests(),
       journalContent,
     };
   }
@@ -142,31 +148,38 @@ export class QuestSheetApp extends HandlebarsApplicationMixin(ApplicationV2) {
       const el = this.element;
 
       el.addEventListener('dragover', this._onDragOver.bind(this));
+      el.addEventListener('dragleave', this._onDragLeave.bind(this));
       el.addEventListener('drop',     this._onDrop.bind(this));
       el.addEventListener('dblclick', this._onDblClick.bind(this));
-      el.addEventListener('input',  foundry.utils.debounce(this._autoSave.bind(this), 600));
-      el.addEventListener('change', foundry.utils.debounce(this._autoSave.bind(this), 200));
+      // Enter in the only text field of a form submits it, which would reload the page.
+      el.addEventListener('submit', (event) => event.preventDefault());
 
-      // Only re-render for external quest changes, not our own auto-saves.
-      this._hookId = Hooks.on('sqt.questUpdated', (updated) => {
-        if (updated.id === this.questId && !this._saving) this.render();
-      });
-      // Fires on ALL clients (via settings onChange) — handles player-side updates.
-      this._hookId_dataRefresh  = Hooks.on('sqt.questDataRefresh', () => {
-        if (!this._saving) this.render();
-      });
-      this._hookId_themeChanged = Hooks.on('sqt.themeChanged', (id) => ThemeManager.applyToElement(this.element, id));
+      const saveSoon   = foundry.utils.debounce(() => this._flush(), 600);
+      const saveSooner = foundry.utils.debounce(() => this._flush(), 200);
+      el.addEventListener('input',  () => { this._dirty = true; saveSoon(); });
+      el.addEventListener('change', () => { this._dirty = true; saveSooner(); });
+
+      // Fires on ALL clients (via settings onChange) whenever any quest is saved.
+      this._hookId = Hooks.on('sqt.questDataRefresh', () => this._onQuestData());
     }
+  }
+
+  /** Re-render when this quest was changed elsewhere, keeping what is being typed. */
+  async _onQuestData() {
+    if (this._saving || this.quest?.updatedAt === this._seenUpdatedAt) return;
+    await this._flush();
+    if (this.rendered) this.render();
+  }
+
+  async _preClose(options) {
+    await super._preClose(options);
+    await this._flush(); // the last keystrokes may still be waiting to be saved
   }
 
   _onClose(options) {
     super._onClose(options);
-    Hooks.off('sqt.questUpdated',     this._hookId);
-    Hooks.off('sqt.questDataRefresh', this._hookId_dataRefresh);
-    Hooks.off('sqt.themeChanged',     this._hookId_themeChanged);
+    Hooks.off('sqt.questDataRefresh', this._hookId);
     this._hookId = null;
-    this._hookId_dataRefresh  = null;
-    this._hookId_themeChanged = null;
   }
 
   // ── Inline journal editors ───────────────────────────────────────────────
@@ -205,17 +218,6 @@ export class QuestSheetApp extends HandlebarsApplicationMixin(ApplicationV2) {
     }
   }
 
-  // ── Permission helpers ───────────────────────────────────────────────────
-
-  _canDrop() {
-    if (game.user.isGM) return true;
-    const sysConfig = game.settings.get(MODULE_ID, SETTINGS.SYSTEM_CONFIG);
-    const perm = sysConfig.dragPermission ?? 'gm';
-    if (perm === 'player')  return true;
-    if (perm === 'trusted') return game.user.role >= CONST.USER_ROLES.TRUSTED;
-    return false;
-  }
-
   // ── Double-click interactions ────────────────────────────────────────────
 
   async _onDblClick(event) {
@@ -230,7 +232,7 @@ export class QuestSheetApp extends HandlebarsApplicationMixin(ApplicationV2) {
       if (game.user.isGM) {
         actor.sheet?.render(true);
       } else {
-        new ImagePopout(actor.img, { title: actor.name }).render(true);
+        new ImagePopout({ src: actor.img, window: { title: actor.name } }).render(true);
       }
       return;
     }
@@ -245,15 +247,38 @@ export class QuestSheetApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   // ── Auto-save ────────────────────────────────────────────────────────────
 
-  async _autoSave() {
-    if (!game.user.isGM) return; // World settings are GM-only; non-GMs use sockets
-    const form = this.element.querySelector('form.sqt-sheet-form');
-    if (!form) return;
-    const data = this._getFormData(form);
-    const prevStatus = this.quest?.status;
+  /**
+   * Save the form now if it holds unsaved edits. Anything that re-renders the
+   * sheet calls this first, or the edits would be replaced by the stored text.
+   */
+  async _flush() {
+    if (!this._dirty) return;
+    this._dirty = false;
+    await this._autoSave();
+  }
+
+  /** Save pending edits, then make one more change to the quest and show it. */
+  async _change(updates) {
+    await this._flush();
     this._saving = true;
     try {
-      await QuestStore.update(this.questId, data);
+      await QuestStore.update(this.questId, updates);
+    } finally {
+      this._saving = false;
+    }
+    this.render();
+  }
+
+  async _autoSave() {
+    if (!game.user.isGM) return; // World settings are GM-only; non-GMs use sockets
+    const form = this.element?.querySelector('form.sqt-sheet-form');
+    if (!form || !this.quest) return; // closed, or the quest was deleted
+    const data = this._getFormData(form);
+    const prevStatus = this.quest.status;
+    this._saving = true;
+    try {
+      const saved = await QuestStore.update(this.questId, data);
+      this._seenUpdatedAt = saved.updatedAt;
     } finally {
       this._saving = false;
     }
@@ -270,18 +295,12 @@ export class QuestSheetApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const obj = fd.object;
 
     // Build objectives from stored data, updating only what is present in the DOM.
-    // Hidden objectives are not rendered for players — we preserve them from the store.
-    // Players without toggle-permission don't get a checkbox — we preserve their completed state.
+    // Completion is saved by its own checkbox action, so it is left alone here: a
+    // player may have ticked one off since this sheet was drawn.
     const objectives = (this.quest?.objectives ?? []).map(o => {
       const row    = form.querySelector(`.sqt-objective-row[data-objective-id="${o.id}"]`);
-      if (!row) return o; // Not in DOM (hidden from this user) — keep as-is
-      const textEl = row.querySelector('.sqt-obj-text');
-      const doneEl = row.querySelector('.sqt-obj-check');
-      return {
-        ...o,
-        text:      textEl  ? textEl.value      : o.text,
-        completed: doneEl  ? doneEl.checked     : o.completed,
-      };
+      const textEl = row?.querySelector('.sqt-obj-text');
+      return textEl ? { ...o, text: textEl.value } : o;
     });
 
     // Currency
@@ -321,7 +340,7 @@ export class QuestSheetApp extends HandlebarsApplicationMixin(ApplicationV2) {
   // ── Drag & Drop ──────────────────────────────────────────────────────────
 
   _onDragOver(event) {
-    if (!this._canDrop()) return;
+    if (!canDropOnQuests()) return;
     const zone = event.target.closest('[data-drop-zone]');
     if (!zone) return;
     event.preventDefault();
@@ -329,10 +348,15 @@ export class QuestSheetApp extends HandlebarsApplicationMixin(ApplicationV2) {
     zone.classList.add('sqt-drop-hover');
   }
 
+  _onDragLeave(event) {
+    const zone = event.target.closest('[data-drop-zone]');
+    if (zone && !zone.contains(event.relatedTarget)) zone.classList.remove('sqt-drop-hover');
+  }
+
   async _onDrop(event) {
     // Remove hover state
     this.element.querySelectorAll('.sqt-drop-hover').forEach(el => el.classList.remove('sqt-drop-hover'));
-    if (!this._canDrop()) return;
+    if (!canDropOnQuests()) return;
 
     const zone = event.target.closest('[data-drop-zone]');
     if (!zone) return;
@@ -340,88 +364,40 @@ export class QuestSheetApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
     let data;
     try {
-      data = TextEditor.getDragEventData(event);
+      data = TextEditor.implementation.getDragEventData(event);
     } catch {
       return;
     }
-    if (!data?.type) return;
+    // The document has to belong in the zone it was dropped on
+    const dropType = zone.dataset.dropZone;
+    if (!data?.uuid || dropTypeFor(data.type) !== dropType) return;
 
-    const zoneType = zone.dataset.dropZone;
-
-    switch (zoneType) {
-      case DROP_TYPES.QUESTGIVER:
-        if (data.type === 'Actor') await this._dropQuestgiver(data);
-        break;
-      case DROP_TYPES.LOCATION:
-        if (data.type === 'Scene') await this._dropLocation(data);
-        break;
-      case DROP_TYPES.REWARD_ITEM:
-        if (data.type === 'Item') await this._dropRewardItem(data);
-        break;
-      case DROP_TYPES.JOURNAL:
-        if (data.type === 'JournalEntry') await this._dropJournalEntry(data);
-        break;
-      default:
-        // Flexible: try to detect intent from data type
-        await this._dropFallback(data);
-    }
-  }
-
-  async _dropQuestgiver(data) {
-    const actor = await resolveUuid(data.uuid);
-    if (!actor) return;
-    await QuestStore.update(this.questId, {
-      questgiver: { uuid: actor.uuid, name: actor.name, img: actor.img },
-    });
-    this.render();
-  }
-
-  async _dropLocation(data) {
-    const scene = await resolveUuid(data.uuid);
-    if (!scene) return;
-    await QuestStore.update(this.questId, {
-      location: { uuid: scene.uuid, name: scene.name, img: scene.background?.src ?? '' },
-    });
-    this.render();
-  }
-
-  async _dropRewardItem(data) {
-    const item = await resolveUuid(data.uuid);
-    if (!item) return;
-    const quest = this.quest;
-    const items = [...(quest.rewards?.items ?? [])];
-    // Avoid duplicates from the same source
-    if (!items.find(i => i.uuid === item.uuid)) {
-      items.push({ uuid: item.uuid, name: item.name, img: item.img, quantity: 1 });
-      await QuestStore.update(this.questId, { 'rewards.items': items });
+    if (game.user.isGM) {
+      await this._flush();
+      await linkToQuest(this.questId, dropType, data.uuid);
       this.render();
+    } else {
+      this._askGM(SOCKET_TYPES.PLAYER_DROP, { dropType, uuid: data.uuid });
     }
   }
 
-  async _dropJournalEntry(data) {
-    const journal = await resolveUuid(data.uuid);
-    if (!journal) return;
-    const entries = [...(this.quest.journalEntries ?? [])];
-    if (!entries.find(e => e.uuid === journal.uuid)) {
-      entries.push({ uuid: journal.uuid, name: journal.name });
-      await QuestStore.update(this.questId, { journalEntries: entries });
-      this.render();
+  /**
+   * Players cannot write world data, so have the GM's client save their change.
+   * @returns {boolean} False when no GM is connected to do it.
+   */
+  _askGM(type, data) {
+    if (!game.users.activeGM) {
+      ui.notifications.warn(game.i18n.localize('QUESTTRACKER.Errors.NoGM'));
+      return false;
     }
-  }
-
-  async _dropFallback(data) {
-    if (data.type === 'Actor')        await this._dropQuestgiver(data);
-    else if (data.type === 'Scene')   await this._dropLocation(data);
-    else if (data.type === 'Item')    await this._dropRewardItem(data);
-    else if (data.type === 'JournalEntry') await this._dropJournalEntry(data);
+    game.socket.emit(`module.${MODULE_ID}`, { type, questId: this.questId, userId: game.user.id, ...data });
+    return true;
   }
 
   // ── Static action handlers ───────────────────────────────────────────────
 
   static async _onSave(event, target) {
-    const form = this.element.querySelector('form.sqt-sheet-form');
-    if (form) await this._autoSave();
-    this.close();
+    this.close(); // closing saves whatever is pending
   }
 
   static _onCancel(event, target) {
@@ -429,75 +405,60 @@ export class QuestSheetApp extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   static async _onAddObjective(event, target) {
-    const quest = this.quest;
-    const objectives = [...(quest.objectives ?? [])];
-    objectives.push({ id: foundry.utils.randomID(), text: '', completed: false, hidden: true });
-    await QuestStore.update(this.questId, { objectives });
-    this.render();
+    await this._change(quest => ({
+      objectives: [...(quest.objectives ?? []),
+        { id: foundry.utils.randomID(), text: '', completed: false, hidden: true }],
+    }));
   }
 
   static async _onRemoveObjective(event, target) {
     const id = target.closest('[data-objective-id]')?.dataset.objectiveId;
     if (!id) return;
-    const objectives = (this.quest.objectives ?? []).filter(o => o.id !== id);
-    await QuestStore.update(this.questId, { objectives });
-    this.render();
+    await this._change(quest => ({ objectives: (quest.objectives ?? []).filter(o => o.id !== id) }));
   }
 
   static async _onToggleObjectiveHidden(event, target) {
     const id = target.closest('[data-objective-id]')?.dataset.objectiveId;
     if (!id) return;
-    const objectives = (this.quest.objectives ?? []).map(o =>
-      o.id === id ? { ...o, hidden: !o.hidden } : o
-    );
-    await QuestStore.update(this.questId, { objectives });
-    this.render();
+    await this._change(quest => ({
+      objectives: (quest.objectives ?? []).map(o => (o.id === id ? { ...o, hidden: !o.hidden } : o)),
+    }));
   }
 
   static async _onToggleObjective(event, target) {
-    const sysConfig = game.settings.get(MODULE_ID, SETTINGS.SYSTEM_CONFIG);
-    const minRole = sysConfig.minObjectiveRole ?? 1;
-    if (!game.user.isGM && game.user.role < minRole) {
-      target.checked = !target.checked; // revert visual change
+    const completed = target.checked;
+    const row = target.closest('[data-objective-id]');
+    const id  = row?.dataset.objectiveId;
+    if (!id) return;
+
+    if (game.user.isGM) {
+      await this._change(quest => ({
+        objectives: (quest.objectives ?? []).map(o => (o.id === id ? { ...o, completed } : o)),
+      }));
       return;
     }
-    const id = target.closest('[data-objective-id]')?.dataset.objectiveId;
-    if (!id) return;
-    const objectives = (this.quest.objectives ?? []).map(o =>
-      o.id === id ? { ...o, completed: !o.completed } : o
-    );
-    if (game.user.isGM) {
-      await QuestStore.update(this.questId, { objectives });
-    } else {
-      // Non-GMs cannot write world settings directly — ask the GM to save it
-      game.socket.emit(`module.${MODULE_ID}`, {
-        type:    SOCKET_TYPES.PLAYER_UPDATE,
-        questId: this.questId,
-        updates: { objectives },
-        userId:  game.user.id,
-      });
+
+    const minRole = game.settings.get(MODULE_ID, SETTINGS.SYSTEM_CONFIG).minObjectiveRole ?? 1;
+    if (game.user.role < minRole || !this._askGM(SOCKET_TYPES.PLAYER_TOGGLE, { objectiveId: id, completed })) {
+      target.checked = !completed; // put the checkbox back
+      return;
     }
-    // Optimistic visual update — the GM's save will confirm via questDataRefresh
-    const row = target.closest('[data-objective-id]');
-    if (row) row.classList.toggle('completed', objectives.find(o => o.id === id)?.completed);
+    // Shown at once — the GM's save confirms it via questDataRefresh
+    row.classList.toggle('completed', completed);
   }
 
   static async _onRemoveQuestgiver(event, target) {
-    await QuestStore.update(this.questId, { questgiver: null });
-    this.render();
+    await this._change({ questgiver: null });
   }
 
   static async _onRemoveLocation(event, target) {
-    await QuestStore.update(this.questId, { location: null });
-    this.render();
+    await this._change({ location: null });
   }
 
   static async _onRemoveJournal(event, target) {
     const uuid = target.closest('[data-journal-uuid]')?.dataset.journalUuid;
     if (!uuid) return;
-    const entries = (this.quest.journalEntries ?? []).filter(e => e.uuid !== uuid);
-    await QuestStore.update(this.questId, { journalEntries: entries });
-    this.render();
+    await this._change(quest => ({ journalEntries: (quest.journalEntries ?? []).filter(e => e.uuid !== uuid) }));
   }
 
   static async _onOpenJournal(event, target) {
@@ -510,39 +471,30 @@ export class QuestSheetApp extends HandlebarsApplicationMixin(ApplicationV2) {
   static async _onRemoveRewardItem(event, target) {
     const uuid = target.closest('[data-item-uuid]')?.dataset.itemUuid;
     if (!uuid) return;
-    const items = (this.quest.rewards?.items ?? []).filter(i => i.uuid !== uuid);
-    await QuestStore.update(this.questId, { 'rewards.items': items });
-    this.render();
+    await this._change(quest => ({
+      'rewards.items': (quest.rewards?.items ?? []).filter(i => i.uuid !== uuid),
+    }));
   }
 
   static _onRollLootRoller(event, target) {
     window.LootRoller.openQuestRewards(async (items) => {
-      const quest = this.quest;
-      if (!quest || !items.length) return;
-      const existing = quest.rewards?.items ?? [];
-      const newItems = items
-        .filter(item => item.uuid && !existing.find(e => e.uuid === item.uuid))
-        .map(item => ({ uuid: item.uuid, name: item.name, img: item.img, quantity: 1 }));
-      if (!newItems.length) return;
-      this._saving = true;
-      try {
-        await QuestStore.update(this.questId, { 'rewards.items': [...existing, ...newItems] });
-      } finally {
-        this._saving = false;
-      }
-      this.render();
+      if (!this.quest || !items.length) return;
+      await this._change(quest => {
+        const existing = quest.rewards?.items ?? [];
+        const newItems = items
+          .filter(item => item.uuid && !existing.some(e => e.uuid === item.uuid))
+          .map(item => ({ uuid: item.uuid, name: item.name, img: item.img, quantity: 1 }));
+        return newItems.length ? { 'rewards.items': [...existing, ...newItems] } : null;
+      });
     });
   }
 
   static async _onPickImage(event, target) {
     const current = this.quest?.img ?? '';
-    const fp = new FilePicker({
+    const fp = new FilePicker.implementation({
       type: 'image',
       current,
-      callback: async (path) => {
-        await QuestStore.update(this.questId, { img: path });
-        this.render();
-      },
+      callback: (path) => this._change({ img: path }),
     });
     fp.render(true);
   }
@@ -555,6 +507,7 @@ export class QuestSheetApp extends HandlebarsApplicationMixin(ApplicationV2) {
       game.i18n.format('QUESTTRACKER.Confirm.DeleteQuestMessage', { name: quest.name }),
     );
     if (confirmed) {
+      this._dirty = false;
       await QuestStore.delete(this.questId);
       this.close();
     }

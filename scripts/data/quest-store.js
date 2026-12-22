@@ -6,6 +6,20 @@ import { MODULE_ID, SETTINGS, QUEST_STATUS, DEFAULT_QUEST_IMG } from '../constan
  */
 export class QuestStore {
 
+  /** Tail of the write queue. */
+  static #pending = Promise.resolve();
+
+  /**
+   * Run a read-modify-write after every earlier one has been saved. All quests
+   * share one setting, so two overlapping writes would each save their own copy
+   * and the first change would be lost.
+   */
+  static #enqueue(fn) {
+    const run = QuestStore.#pending.then(fn);
+    QuestStore.#pending = run.catch(() => {});
+    return run;
+  }
+
   /** @returns {Record<string, object>} Map of questId → quest object */
   static getAll() {
     return game.settings.get(MODULE_ID, SETTINGS.QUESTS) ?? {};
@@ -33,35 +47,43 @@ export class QuestStore {
    * @returns {Promise<object>} The created quest
    */
   static async create(data = {}) {
-    const id = foundry.utils.randomID();
-    const quest = QuestStore._buildDefault(id, data);
-    const all = QuestStore.getAll();
-    all[id] = quest;
-    await game.settings.set(MODULE_ID, SETTINGS.QUESTS, all);
-    Hooks.callAll('sqt.questCreated', quest);
-    return quest;
+    return QuestStore.#enqueue(async () => {
+      const id = foundry.utils.randomID();
+      const quest = QuestStore._buildDefault(id, data);
+      await game.settings.set(MODULE_ID, SETTINGS.QUESTS, { ...QuestStore.getAll(), [id]: quest });
+      Hooks.callAll('sqt.questCreated', quest);
+      return quest;
+    });
   }
 
   /**
    * Update an existing quest.
    * @param {string} id
-   * @param {Partial<object>} updates
+   * @param {Partial<object>|((quest: object) => Partial<object>|null)} updates
+   *   The changes, or a function that works them out from the quest as it stands
+   *   when the write runs. Use the function form for anything derived from the
+   *   current value, such as adding to a list. Returning null changes nothing.
    * @returns {Promise<object>} The updated quest
    */
   static async update(id, updates) {
-    const all = QuestStore.getAll();
-    if (!all[id]) throw new Error(`Quest ${id} not found`);
-    const prevStatus = all[id].status;
-    all[id] = foundry.utils.mergeObject(all[id], updates, { inplace: false });
-    all[id].updatedAt = Date.now();
-    await game.settings.set(MODULE_ID, SETTINGS.QUESTS, all);
-    Hooks.callAll('sqt.questUpdated', all[id]);
-    const newStatus = all[id].status;
-    if (newStatus !== prevStatus &&
-        (newStatus === QUEST_STATUS.AVAILABLE || newStatus === QUEST_STATUS.ACTIVE)) {
-      Hooks.callAll('sqt.questBecameVisible', id, newStatus);
-    }
-    return all[id];
+    return QuestStore.#enqueue(async () => {
+      const all = { ...QuestStore.getAll() };
+      const prev = all[id];
+      if (!prev) throw new Error(`Quest ${id} not found`);
+      const changes = typeof updates === 'function' ? updates(prev) : updates;
+      if (!changes) return prev;
+
+      const quest = foundry.utils.mergeObject(prev, changes, { inplace: false });
+      quest.updatedAt = Date.now();
+      all[id] = quest;
+      await game.settings.set(MODULE_ID, SETTINGS.QUESTS, all);
+      Hooks.callAll('sqt.questUpdated', quest);
+      if (quest.status !== prev.status &&
+          (quest.status === QUEST_STATUS.AVAILABLE || quest.status === QUEST_STATUS.ACTIVE)) {
+        Hooks.callAll('sqt.questBecameVisible', id, quest.status);
+      }
+      return quest;
+    });
   }
 
   /**
@@ -69,12 +91,12 @@ export class QuestStore {
    * @param {string} id
    */
   static async delete(id) {
-    const all = QuestStore.getAll();
-    const quest = all[id];
-    if (!quest) return;
-    delete all[id];
-    await game.settings.set(MODULE_ID, SETTINGS.QUESTS, all);
-    Hooks.callAll('sqt.questDeleted', id, quest);
+    return QuestStore.#enqueue(async () => {
+      const { [id]: quest, ...rest } = QuestStore.getAll();
+      if (!quest) return;
+      await game.settings.set(MODULE_ID, SETTINGS.QUESTS, rest);
+      Hooks.callAll('sqt.questDeleted', id, quest);
+    });
   }
 
   /**
@@ -115,11 +137,11 @@ export class QuestStore {
     }, overrides, { inplace: false });
   }
 
-  /** Migrate legacy data structures if needed */
+  /** Migrate legacy data structures if needed (world write, so one GM only). */
   static async migrate() {
-    const all = QuestStore.getAll();
+    const all = foundry.utils.deepClone(QuestStore.getAll());
     let dirty = false;
-    for (const [id, quest] of Object.entries(all)) {
+    for (const quest of Object.values(all)) {
       if (!quest.rewards) {
         quest.rewards = { xp: 0, currency: {}, items: [] };
         dirty = true;

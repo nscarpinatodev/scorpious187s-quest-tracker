@@ -1,11 +1,12 @@
-import { MODULE_ID, LIB_ID } from './constants.js';
+import { MODULE_ID } from './constants.js';
 import { SqtConfirmDialog } from './apps/confirm-dialog.js';
+import { registerHelpers, preloadTemplates as preloadModuleTemplates } from './lib.js';
 
 /** Register Handlebars helpers used by SQT templates. */
 export function registerHandlebarsHelpers() {
   // Comparison/JSON helpers (sqt-eq, sqt-ne, sqt-or, sqt-and, sqt-not,
   // sqt-gt, sqt-gte, sqt-json, concat, ...) come from the shared library.
-  game.modules.get(LIB_ID)?.api?.utils.registerHelpers('sqt');
+  registerHelpers('sqt');
 
   Handlebars.registerHelper('sqt-img-or', (img, fallback) =>
     (img && img !== 'icons/svg/book.svg') ? img : fallback);
@@ -21,14 +22,13 @@ export function registerHandlebarsHelpers() {
 
 /** Pre-load all SQT Handlebars templates. */
 export async function preloadTemplates() {
-  const base = `modules/${MODULE_ID}/templates`;
-  return loadTemplates([
-    `${base}/quest-tracker.hbs`,
-    `${base}/quest-sheet.hbs`,
-    `${base}/quest-note.hbs`,
-    `${base}/system-config.hbs`,
-    `${base}/reward-dialog.hbs`,
-    `${base}/confirm-dialog.hbs`,
+  return preloadModuleTemplates(MODULE_ID, [
+    'quest-tracker.hbs',
+    'quest-sheet.hbs',
+    'quest-note.hbs',
+    'system-config.hbs',
+    'reward-dialog.hbs',
+    'confirm-dialog.hbs',
   ]);
 }
 
@@ -63,6 +63,16 @@ export function formatCurrency(amount, label) {
  */
 export function confirmDialog(title, content) {
   return SqtConfirmDialog.confirm(title, content);
+}
+
+/**
+ * Enrich a quest's short description for reading: links and inline rolls work,
+ * and line breaks typed into the plain-text field are kept.
+ */
+export async function enrichDescription(text) {
+  if (!text) return '';
+  const html = /<[a-z][^>]*>/i.test(text) ? text : text.replace(/\r?\n/g, '<br>');
+  return foundry.applications.ux.TextEditor.implementation.enrichHTML(html);
 }
 
 /** Truncate a string to maxLen characters. */

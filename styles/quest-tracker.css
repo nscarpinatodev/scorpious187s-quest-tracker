@@ -1633,7 +1633,7 @@ details[open] .sqt-journal-inline-title::before {
   overflow: hidden;
 }
 
-/* Foundry v13 ApplicationV2 wraps each PART's template in a <section> inside
+/* Foundry ApplicationV2 wraps each PART's template in a <section> inside
    .window-content. That section has Foundry's own dark background. Make it
    transparent, flex-growing, and a flex column so our inner .sqt-window fills it. */
 .application.sqt-window .window-content > section {

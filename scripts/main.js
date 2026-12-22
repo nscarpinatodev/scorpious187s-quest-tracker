@@ -1,6 +1,6 @@
 /**
  * Scorpious Quest Tracker — main entry point
- * Foundry VTT v13/v14
+ * Foundry VTT v14
  */
 
 import { MODULE_ID, LIB_ID, SOCKET_TYPES, SETTINGS } from './constants.js';
@@ -285,14 +285,8 @@ function _injectJournalButton() {
   }
 }
 
-// Fire after the journal tab is (re-)rendered — covers both old Application
-// and any renamed ApplicationV2 variant
+// Fire after the journal tab is (re-)rendered
 Hooks.on('renderJournalDirectory', _injectJournalButton);
-
-// Fallback: some v13 builds rename or restructure the sidebar tab class
-Hooks.on('renderSidebarTab', (app) => {
-  if (app.id === 'journal') _injectJournalButton();
-});
 
 // ── Export public API ──────────────────────────────────────────────────────
 

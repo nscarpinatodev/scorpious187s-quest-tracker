@@ -11,6 +11,7 @@ import { ThemeManager } from './theme-manager.js';
 import { QuestTrackerApp } from './apps/quest-tracker.js';
 import { QuestNoteApp } from './apps/quest-note.js';
 import { SystemConfigApp } from './apps/system-config.js';
+import { canDropOnQuests, linkToQuest } from './data/quest-links.js';
 import { registerTheming, isPrimaryGM } from './lib.js';
 
 // ── Theming registration (shared library) ─────────────────────────────────
@@ -18,7 +19,8 @@ import { registerTheming, isPrimaryGM } from './lib.js';
 // Elements Foundry's stylesheet overrides with high-specificity rules; the
 // library punches through with inline !important var() references.
 const INLINE_BG_TARGETS = [
-  ['.sqt-window',         'var(--sqt-bg-primary)',   'var(--sqt-text-primary)'],
+  // The quest note draws its own frame, so its window stays see-through.
+  ['.sqt-window:not(.sqt-note)', 'var(--sqt-bg-primary)', 'var(--sqt-text-primary)'],
   ['.sqt-tabbar',         'var(--sqt-bg-header)',    null],
   ['.sqt-sheet-header',   'var(--sqt-bg-header)',    null],
   ['.sqt-section',        'var(--sqt-bg-secondary)', null],
@@ -98,7 +100,7 @@ let _objectiveStateCache = {}; // key: "questId::objectiveId", value: completed 
 Hooks.once('ready', async () => {
   if (_libMissing) return;
   await preloadTemplates();
-  await QuestStore.migrate();
+  if (isPrimaryGM()) await QuestStore.migrate();
   ThemeManager.apply();
 
   // Re-apply theme on all clients whenever the (legacy) world setting changes.
@@ -132,20 +134,26 @@ Hooks.once('ready', async () => {
         QuestTrackerApp.instance?.render();
         break;
 
-      case SOCKET_TYPES.PLAYER_UPDATE: {
-        // Player-initiated write — only the primary active GM executes it.
-        if (!isPrimaryGM()) break;
-        // Validate sender has sufficient role for objective toggling
+      // Player-initiated writes — only the primary active GM executes them, after
+      // checking the sender's role. Each says what to change, never the new data,
+      // so a player's out-of-date copy cannot overwrite the GM's.
+      case SOCKET_TYPES.PLAYER_TOGGLE: {
+        if (!isPrimaryGM() || !QuestStore.get(data.questId)) break;
         const sender = game.users.get(data.userId);
         const sysConfig = game.settings.get(MODULE_ID, SETTINGS.SYSTEM_CONFIG);
-        const minRole = sysConfig.minObjectiveRole ?? 1;
-        if (!sender || sender.role < minRole) break;
-        // Only objectives may be updated this way
-        if (data.questId && Array.isArray(data.updates?.objectives)) {
-          await QuestStore.update(data.questId, { objectives: data.updates.objectives });
-        }
+        if (!sender || sender.role < (sysConfig.minObjectiveRole ?? 1)) break;
+        await QuestStore.update(data.questId, quest => ({
+          objectives: (quest.objectives ?? []).map(o =>
+            o.id === data.objectiveId && !o.hidden ? { ...o, completed: !!data.completed } : o),
+        }));
         break;
       }
+
+      case SOCKET_TYPES.PLAYER_DROP:
+        if (!isPrimaryGM() || !QuestStore.get(data.questId)) break;
+        if (!canDropOnQuests(game.users.get(data.userId))) break;
+        await linkToQuest(data.questId, data.dropType, data.uuid);
+        break;
     }
   });
 
@@ -154,17 +162,32 @@ Hooks.once('ready', async () => {
   // fire the appropriate notification popup.
   Hooks.on('sqt.questDataRefresh', () => {
     if (game.user.isGM) return;
-    const prefs = game.settings.get(MODULE_ID, SETTINGS.NOTIFICATIONS);
-    if (!prefs.questNoteEnabled) return;
 
+    // Swap the caches first, whatever is shown below: a player who mutes the
+    // popups and turns them back on should not get everything they missed.
+    const prevStatuses      = _questStatusCache;
+    const prevObjectives    = _objectiveStateCache;
     const currentStatuses   = _buildStatusSnapshot();
     const currentObjectives = _buildObjectiveSnapshot();
+    _questStatusCache    = currentStatuses;
+    _objectiveStateCache = currentObjectives;
+
+    const becameActive = Object.entries(currentStatuses)
+      .some(([id, status]) => status === 'active' && prevStatuses[id] !== 'active');
+    if (becameActive && game.settings.get(MODULE_ID, SETTINGS.SYSTEM_CONFIG).autoShowTracker) {
+      QuestTrackerApp.open();
+    }
+
+    if (!game.settings.get(MODULE_ID, SETTINGS.NOTIFICATIONS).questNoteEnabled) return;
 
     // ── Quest status notifications ──
     for (const [id, newStatus] of Object.entries(currentStatuses)) {
-      const prevStatus = _questStatusCache[id];
-      if (prevStatus !== undefined && prevStatus !== newStatus &&
-          ['available', 'active', 'completed', 'failed'].includes(newStatus)) {
+      const prevStatus = prevStatuses[id];
+      // A quest seen for the first time is only news if it can be taken up.
+      const news = prevStatus === undefined
+        ? ['available', 'active']
+        : ['available', 'active', 'completed', 'failed'];
+      if (prevStatus !== newStatus && news.includes(newStatus)) {
         QuestNoteApp.show(id, { type: 'quest', status: newStatus });
       }
     }
@@ -173,8 +196,9 @@ Hooks.once('ready', async () => {
     // Only fire for quests that are active or available (not completed/failed).
     // Three cases: new objective added, hidden objective revealed, objective completed.
     for (const [key, curr] of Object.entries(currentObjectives)) {
-      const prev = _objectiveStateCache[key];
+      const prev = prevObjectives[key];
       const [questId, objectiveId] = key.split('::');
+      if (prevStatuses[questId] === undefined) continue; // new quest: its own note lists these
       const quest     = QuestStore.get(questId);
       const objective = quest?.objectives?.find(o => o.id === objectiveId);
       if (!objective || curr.hidden) continue;
@@ -191,9 +215,6 @@ Hooks.once('ready', async () => {
         QuestNoteApp.show(questId, { type: 'objective', objectiveText: objective.text });
       }
     }
-
-    _questStatusCache    = currentStatuses;
-    _objectiveStateCache = currentObjectives;
   });
 
   // On GM clients: keep caches in sync (guards against role changes mid-session).

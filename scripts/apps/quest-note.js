@@ -2,6 +2,7 @@ import { MODULE_ID, SETTINGS } from '../constants.js';
 import { QuestStore } from '../data/quest-store.js';
 import { ThemeManager } from '../theme-manager.js';
 import { getTheme } from '../data/theme-presets.js';
+import { enrichDescription } from '../helpers.js';
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 
@@ -12,7 +13,9 @@ const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 export class QuestNoteApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   static DEFAULT_OPTIONS = {
-    id: 'sqt-note',
+    // One id per note: Foundry replaces a window that has the same id, so notes
+    // arriving together would wipe each other out.
+    id: 'sqt-note-{id}',
     classes: ['sqt-window', 'sqt-note'],
     tag: 'div',
     window: {
@@ -52,14 +55,14 @@ export class QuestNoteApp extends HandlebarsApplicationMixin(ApplicationV2) {
   /** Show the note for a quest (respects user notification prefs). */
   static show(questId, noteOptions = {}) {
     const prefs = game.settings.get(MODULE_ID, SETTINGS.NOTIFICATIONS);
-    if (!prefs.questNoteEnabled) return;
+    if (!prefs.questNoteEnabled || !QuestStore.get(questId)) return;
     return new QuestNoteApp(questId, noteOptions).render(true);
   }
 
   async _prepareContext(options) {
     const ctx   = await super._prepareContext(options);
     const quest  = this.quest;
-    const themeId = game.settings.get(MODULE_ID, SETTINGS.THEME);
+    const themeId = ThemeManager.activeThemeId();
     const theme  = getTheme(themeId);
 
     const { type = 'quest', status, objectiveText } = this._noteOptions;
@@ -87,6 +90,7 @@ export class QuestNoteApp extends HandlebarsApplicationMixin(ApplicationV2) {
       isObjectiveNote,
       noteLabel,
       objectiveText,
+      description:   isObjectiveNote ? '' : await enrichDescription(quest?.description),
       objectives:    !isObjectiveNote
         ? (quest?.objectives ?? []).filter(o => o.text && !o.hidden)
         : [],
@@ -95,8 +99,7 @@ export class QuestNoteApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   _onRender(context, options) {
     super._onRender(context, options);
-    const themeId = game.settings.get(MODULE_ID, SETTINGS.THEME);
-    ThemeManager.applyToElement(this.element, themeId);
+    ThemeManager.applyToElement(this.element, context.themeId);
 
     // Position near center with a slight offset for stacking
     const offset = (document.querySelectorAll('.sqt-note').length - 1) * 20;

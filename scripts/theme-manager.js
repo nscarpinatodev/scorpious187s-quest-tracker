@@ -31,6 +31,11 @@ export class ThemeManager {
     LibThemeManager.applyToElement(el, MODULE_ID, themeId);
   }
 
+  /** Show a set of canonical --s187-* values without saving them. */
+  static previewVars(vars) {
+    LibThemeManager.previewVars(vars);
+  }
+
   /** The family-wide active theme id (lib is the authority). */
   static activeThemeId() {
     return LibThemeManager.activeThemeId();

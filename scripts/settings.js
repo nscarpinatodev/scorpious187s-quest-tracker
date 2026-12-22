@@ -31,6 +31,7 @@ export function registerSettings() {
       currency: [],
       minObjectiveRole: 1,
       dragPermission: 'gm',
+      autoShowTracker: false,
     },
     onChange: () => Hooks.callAll('sqt.systemConfigChanged'),
   });
@@ -63,7 +64,7 @@ export function registerSettings() {
     scope: 'client',
     config: false,
     type: Object,
-    default: { left: 120, top: 120, width: 700, height: 600 },
+    default: {}, // empty = the window's own default size, centered
   });
 
   // ── Notification Preferences (client) ───────────────────────────────────
@@ -74,7 +75,6 @@ export function registerSettings() {
     type: Object,
     default: {
       questNoteEnabled: true,
-      autoShowTracker: false,
     },
   });
 

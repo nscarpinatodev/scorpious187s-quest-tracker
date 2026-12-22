@@ -1,4 +1,4 @@
-import { MODULE_ID, SETTINGS } from '../constants.js';
+import { MODULE_ID } from '../constants.js';
 import { ThemeManager } from '../theme-manager.js';
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
@@ -42,7 +42,7 @@ export class SqtConfirmDialog extends HandlebarsApplicationMixin(ApplicationV2) 
     return {
       ...ctx,
       content: this._message,
-      themeId: game.settings.get(MODULE_ID, SETTINGS.THEME),
+      themeId: ThemeManager.activeThemeId(),
     };
   }
 

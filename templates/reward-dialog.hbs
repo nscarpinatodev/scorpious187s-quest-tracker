@@ -31,9 +31,9 @@
 
     {{!-- ── Distribution Options ── --}}
     <div class="sqt-rewards-options">
-      {{!-- Currency split hidden when Loot Roller handles distribution --}}
+      {{!-- Currency split hidden when Loot Roller handles distribution, which it only does for items --}}
       {{#if currencyEnabled}}
-        {{#unless lootRollerActive}}
+        {{#unless (sqt-and lootRollerActive hasRewardItems)}}
           <label class="sqt-toggle-row">
             <input type="checkbox" id="sqt-split-currency" checked>
             {{localize "QUESTTRACKER.Rewards.SplitCurrency"}}

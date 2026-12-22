@@ -1,9 +1,20 @@
 import { MODULE_ID, SETTINGS } from '../constants.js';
 import { QuestStore } from '../data/quest-store.js';
 import { getSystemPreset } from '../data/system-presets.js';
+import { ThemeManager } from '../theme-manager.js';
 import { getPartyActors } from '../helpers.js';
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
+
+/**
+ * Split a whole amount between `count` recipients without losing the remainder:
+ * 100 between 3 is 34, 33, 33.
+ */
+export function splitEvenly(amount, count) {
+  const base = Math.floor(amount / count);
+  const left = Math.round(amount - base * count);
+  return Array.from({ length: count }, (_, i) => base + (i < left ? 1 : 0));
+}
 
 /**
  * Dialog for distributing quest rewards to party members when a quest is completed.
@@ -43,6 +54,9 @@ export class RewardDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     super(options);
     this.questId = questId;
   }
+
+  /** True once rewards are being handed out, so a second click does nothing. */
+  _applying = false;
 
   async _prepareContext(options) {
     const ctx  = await super._prepareContext(options);
@@ -93,9 +107,30 @@ export class RewardDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     };
   }
 
+  _onRender(context, options) {
+    super._onRender(context, options);
+    ThemeManager.applyToElement(this.element);
+  }
+
+  /**
+   * Give one reward to one actor.
+   * @returns {Promise<boolean>} Whether it worked; a failure is reported to the GM.
+   */
+  async _give(actor, reward, fn) {
+    try {
+      await fn();
+      return true;
+    } catch (err) {
+      console.error(`${MODULE_ID} | could not give ${reward} to ${actor.name}:`, err);
+      ui.notifications.error(game.i18n.format('QUESTTRACKER.Errors.RewardFailed', { reward, actor: actor.name }));
+      return false;
+    }
+  }
+
   // ── Action handlers ──────────────────────────────────────────────────────
 
   static async _onApply(event, target) {
+    if (this._applying) return;
     const quest = QuestStore.get(this.questId);
     if (!quest) return this.close();
 
@@ -110,15 +145,19 @@ export class RewardDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     });
     const actors = getPartyActors().filter(a => checkedIds.has(a.id));
     if (!actors.length) {
-      ui.notifications.warn(game.i18n.localize('QUESTTRACKER.Rewards.NoActors'));
+      ui.notifications.warn(game.i18n.localize('QUESTTRACKER.Rewards.NoneSelected'));
       return;
     }
+    this._applying = true;
 
     const allPartyActors  = getPartyActors();
     const splitCurrency   = this.element.querySelector('#sqt-split-currency')?.checked ?? true;
     const xpEach          = this.element.querySelector('#sqt-xp-each')?.checked ?? true;
-    const xp              = quest.rewards?.xp ?? 0;
-    const currencies      = quest.rewards?.currency ?? {};
+    // A kind of reward that is switched off is not shown here, so it is not given either
+    const xp              = (sysConfig.xpEnabled ?? preset.xpEnabled) ? (quest.rewards?.xp ?? 0) : 0;
+    const currencies      = (sysConfig.currencyEnabled ?? preset.currencyEnabled)
+      ? Object.entries(quest.rewards?.currency ?? {}).filter(([, amount]) => amount > 0)
+      : [];
     const items           = quest.rewards?.items ?? [];
     const count           = actors.length;
 
@@ -128,34 +167,37 @@ export class RewardDialog extends HandlebarsApplicationMixin(ApplicationV2) {
       distMap.set(actor.id, { actorName: actor.name, actorImg: actor.img, xp: 0, currency: [], items: [] });
     }
 
+    if ((xp > 0 && !preset.applyXP) || (currencies.length && !preset.applyCurrency)) {
+      ui.notifications.warn(game.i18n.localize('QUESTTRACKER.Errors.CannotApplyRewards'));
+    }
+
     // ── XP ──
     if (xp > 0 && preset.applyXP) {
       const share = xpEach ? xp : Math.floor(xp / count);
       if (share > 0) {
         for (const actor of actors) {
-          await preset.applyXP(actor, share).catch(console.error);
-          distMap.get(actor.id).xp += share;
+          const given = await this._give(actor, `${share} XP`, () => preset.applyXP(actor, share));
+          if (given) distMap.get(actor.id).xp += share;
         }
       }
     }
 
     // ── Currency ──
-    if (preset.applyCurrency) {
-      const share = {};
-      for (const [key, amount] of Object.entries(currencies)) {
-        if (!amount) continue;
-        share[key] = splitCurrency ? Math.floor(amount / count) : amount;
+    if (currencies.length && preset.applyCurrency) {
+      const shares = actors.map(() => ({}));
+      for (const [key, amount] of currencies) {
+        const amounts = splitCurrency ? splitEvenly(amount, count) : actors.map(() => amount);
+        amounts.forEach((n, i) => { if (n > 0) shares[i][key] = n; });
       }
-      if (Object.keys(share).length) {
-        for (const actor of actors) {
-          await preset.applyCurrency(actor, share).catch(console.error);
-          for (const [key, amount] of Object.entries(share)) {
-            if (amount > 0) {
-              const label = currencyDef.find(c => c.key === key)?.label ?? key.toUpperCase();
-              distMap.get(actor.id).currency.push({ label, amount });
-            }
-          }
-        }
+      for (const [i, actor] of actors.entries()) {
+        const coins = Object.entries(shares[i]).map(([key, amount]) => ({
+          amount,
+          label: currencyDef.find(c => c.key === key)?.label ?? key.toUpperCase(),
+        }));
+        if (!coins.length) continue;
+        const summary = coins.map(c => `${c.amount} ${c.label}`).join(', ');
+        const given = await this._give(actor, summary, () => preset.applyCurrency(actor, shares[i]));
+        if (given) distMap.get(actor.id).currency.push(...coins);
       }
     }
 
@@ -175,8 +217,9 @@ export class RewardDialog extends HandlebarsApplicationMixin(ApplicationV2) {
         if (rewardItem.quantity != null && itemData.system?.quantity !== undefined) {
           itemData.system.quantity = rewardItem.quantity;
         }
-        await actor.createEmbeddedDocuments('Item', [itemData]).catch(console.error);
-        distMap.get(actor.id)?.items.push({
+        const given = await this._give(actor, rewardItem.name,
+          () => actor.createEmbeddedDocuments('Item', [itemData]));
+        if (given) distMap.get(actor.id)?.items.push({
           name:     rewardItem.name,
           img:      rewardItem.img || 'icons/svg/item-bag.svg',
           quantity: rewardItem.quantity ?? 1,
@@ -198,6 +241,8 @@ export class RewardDialog extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   static async _postRewardCard(quest, distributions) {
+    // Names come from actors, items and the quest: text, not markup
+    const esc = foundry.utils.escapeHTML;
     const xpLabel  = game.i18n.localize('QUESTTRACKER.Rewards.XP');
     const cardTitle = game.i18n.localize('QUESTTRACKER.Rewards.ChatCardTitle');
 
@@ -206,15 +251,15 @@ export class RewardDialog extends HandlebarsApplicationMixin(ApplicationV2) {
       if (dist.xp > 0)
         lines.push(`<li class="sqt-cc-xp"><i class="fas fa-star"></i> ${dist.xp} ${xpLabel}</li>`);
       for (const c of dist.currency)
-        lines.push(`<li class="sqt-cc-currency"><i class="fas fa-coins"></i> ${c.amount} ${c.label}</li>`);
+        lines.push(`<li class="sqt-cc-currency"><i class="fas fa-coins"></i> ${c.amount} ${esc(c.label)}</li>`);
       for (const it of dist.items) {
         const qty = it.quantity > 1 ? ` ×${it.quantity}` : '';
-        lines.push(`<li class="sqt-cc-item"><img src="${it.img}" class="sqt-cc-item-img">${it.name}${qty}</li>`);
+        lines.push(`<li class="sqt-cc-item"><img src="${esc(it.img)}" class="sqt-cc-item-img">${esc(it.name)}${qty}</li>`);
       }
       return `<div class="sqt-cc-actor">
         <div class="sqt-cc-actor-name">
-          <img src="${dist.actorImg}" class="sqt-cc-actor-img">
-          <strong>${dist.actorName}</strong>
+          <img src="${esc(dist.actorImg)}" class="sqt-cc-actor-img">
+          <strong>${esc(dist.actorName)}</strong>
         </div>
         <ul class="sqt-cc-list">${lines.join('')}</ul>
       </div>`;
@@ -222,9 +267,9 @@ export class RewardDialog extends HandlebarsApplicationMixin(ApplicationV2) {
 
     const content = `<div class="sqt-chat-card">
       <div class="sqt-cc-header">
-        <img src="${quest.img || 'icons/svg/book.svg'}" class="sqt-cc-quest-img">
+        <img src="${esc(quest.img || 'icons/svg/book.svg')}" class="sqt-cc-quest-img">
         <div>
-          <h4 class="sqt-cc-title">${quest.name}</h4>
+          <h4 class="sqt-cc-title">${esc(quest.name)}</h4>
           <p class="sqt-cc-sub">${cardTitle}</p>
         </div>
       </div>
@@ -243,8 +288,10 @@ export class RewardDialog extends HandlebarsApplicationMixin(ApplicationV2) {
    * Loot Roller's LotterySetupApp for the roll-off distribution flow.
    */
   static async _onSendToLootRoller(event, target) {
+    if (this._applying) return;
     const quest = QuestStore.get(this.questId);
     if (!quest) return this.close();
+    this._applying = true;
 
     const sysConfig = game.settings.get(MODULE_ID, SETTINGS.SYSTEM_CONFIG);
     const preset    = getSystemPreset(sysConfig.preset);
@@ -254,13 +301,13 @@ export class RewardDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     this.element.querySelectorAll('.sqt-actor-check:checked').forEach(cb => checkedIds.add(cb.dataset.actorId));
     const actors = getPartyActors().filter(a => checkedIds.has(a.id));
     const xpEach = this.element.querySelector('#sqt-xp-each')?.checked ?? true;
-    const xp     = quest.rewards?.xp ?? 0;
+    const xp     = (sysConfig.xpEnabled ?? preset.xpEnabled) ? (quest.rewards?.xp ?? 0) : 0;
 
     if (xp > 0 && preset.applyXP && actors.length) {
       const share = xpEach ? xp : Math.floor(xp / actors.length);
       if (share > 0) {
         for (const actor of actors) {
-          await preset.applyXP(actor, share).catch(console.error);
+          await this._give(actor, `${share} XP`, () => preset.applyXP(actor, share));
         }
       }
     }
@@ -280,8 +327,10 @@ export class RewardDialog extends HandlebarsApplicationMixin(ApplicationV2) {
 
     // ── Coins — pass the full totals; Loot Roller handles distribution mode ──
     const coins = {};
-    for (const [key, amount] of Object.entries(quest.rewards?.currency ?? {})) {
-      if (amount > 0) coins[key] = amount;
+    if (sysConfig.currencyEnabled ?? preset.currencyEnabled) {
+      for (const [key, amount] of Object.entries(quest.rewards?.currency ?? {})) {
+        if (amount > 0) coins[key] = amount;
+      }
     }
 
     window.LootRoller.startLottery({ items: resolvedItems, coins });

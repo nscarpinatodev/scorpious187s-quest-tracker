@@ -65,6 +65,16 @@ export function confirmDialog(title, content) {
   return SqtConfirmDialog.confirm(title, content);
 }
 
+/**
+ * Enrich a quest's short description for reading: links and inline rolls work,
+ * and line breaks typed into the plain-text field are kept.
+ */
+export async function enrichDescription(text) {
+  if (!text) return '';
+  const html = /<[a-z][^>]*>/i.test(text) ? text : text.replace(/\r?\n/g, '<br>');
+  return foundry.applications.ux.TextEditor.implementation.enrichHTML(html);
+}
+
 /** Truncate a string to maxLen characters. */
 export function truncate(str, maxLen = 80) {
   if (!str) return '';

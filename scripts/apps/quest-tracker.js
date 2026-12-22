@@ -33,6 +33,7 @@ export class QuestTrackerApp extends HandlebarsApplicationMixin(ApplicationV2) {
       makeAvailable: QuestTrackerApp._onMakeAvailable,
       sendQuestNote: QuestTrackerApp._onSendQuestNote,
       openSettings:  QuestTrackerApp._onOpenSettings,
+      toggleNotes:   QuestTrackerApp._onToggleNotes,
     },
   };
 
@@ -47,13 +48,16 @@ export class QuestTrackerApp extends HandlebarsApplicationMixin(ApplicationV2) {
   _activeTab = QUEST_STATUS.ACTIVE;
 
   constructor(options = {}) {
-    super(options);
+    // Reopen where this user last left the window
+    const saved = game.settings.get(MODULE_ID, SETTINGS.TRACKER_POSITION) ?? {};
+    super({ ...options, position: { ...saved, ...options.position } });
     QuestTrackerApp.instance = this;
   }
 
   /** Open or bring-to-front the singleton tracker. */
   static open() {
     if (QuestTrackerApp.instance?.rendered) {
+      if (QuestTrackerApp.instance.minimized) QuestTrackerApp.instance.maximize();
       QuestTrackerApp.instance.bringToFront();
       return QuestTrackerApp.instance;
     }
@@ -67,7 +71,7 @@ export class QuestTrackerApp extends HandlebarsApplicationMixin(ApplicationV2) {
   async _prepareContext(options) {
     const ctx = await super._prepareContext(options);
     const isGM = game.user.isGM;
-    const themeId = game.settings.get(MODULE_ID, SETTINGS.THEME);
+    const themeId = ThemeManager.activeThemeId();
 
     const allQuests = QuestStore.list();
 
@@ -89,6 +93,7 @@ export class QuestTrackerApp extends HandlebarsApplicationMixin(ApplicationV2) {
     return {
       ...ctx,
       isGM,
+      notesEnabled: game.settings.get(MODULE_ID, SETTINGS.NOTIFICATIONS).questNoteEnabled,
       themeId,
       activeTab: this._activeTab,
       tabs,
@@ -109,8 +114,15 @@ export class QuestTrackerApp extends HandlebarsApplicationMixin(ApplicationV2) {
       this._hookId_questUpdated   = Hooks.on('sqt.questUpdated',     () => this.render());
       this._hookId_questDeleted   = Hooks.on('sqt.questDeleted',     () => this.render());
       this._hookId_dataRefresh    = Hooks.on('sqt.questDataRefresh', () => this.render());
-      this._hookId_themeChanged   = Hooks.on('sqt.themeChanged', (id) => ThemeManager.applyToElement(this.element, id));
     }
+  }
+
+  async _preClose(options) {
+    await super._preClose(options);
+    // A minimized window's size is its title bar's, so leave the last saved one.
+    if (this.minimized) return;
+    const { left, top, width, height } = this.position;
+    await game.settings.set(MODULE_ID, SETTINGS.TRACKER_POSITION, { left, top, width, height });
   }
 
   _onClose(options) {
@@ -119,12 +131,10 @@ export class QuestTrackerApp extends HandlebarsApplicationMixin(ApplicationV2) {
     Hooks.off('sqt.questUpdated',     this._hookId_questUpdated);
     Hooks.off('sqt.questDeleted',     this._hookId_questDeleted);
     Hooks.off('sqt.questDataRefresh', this._hookId_dataRefresh);
-    Hooks.off('sqt.themeChanged',     this._hookId_themeChanged);
     this._hookId_questCreated = null;
     this._hookId_questUpdated = null;
     this._hookId_questDeleted = null;
     this._hookId_dataRefresh  = null;
-    this._hookId_themeChanged = null;
     QuestTrackerApp.instance = null;
   }
 
@@ -143,6 +153,7 @@ export class QuestTrackerApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this._activeTab = tabId;
     this.element.querySelectorAll('.sqt-tab-btn').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.tab === tabId);
+      btn.setAttribute('aria-selected', String(btn.dataset.tab === tabId));
     });
     this.element.querySelectorAll('.sqt-tab-content').forEach(pane => {
       pane.classList.toggle('active', pane.dataset.tab === tabId);
@@ -237,6 +248,14 @@ export class QuestTrackerApp extends HandlebarsApplicationMixin(ApplicationV2) {
     game.socket.emit(`module.${MODULE_ID}`, { type: SOCKET_TYPES.QUEST_NOTE, questId: id, noteOptions });
     const { QuestNoteApp } = await import('./quest-note.js');
     QuestNoteApp.show(id, noteOptions);
+  }
+
+  /** Turn this user's own quest popups on or off. */
+  static async _onToggleNotes(event, target) {
+    const prefs = game.settings.get(MODULE_ID, SETTINGS.NOTIFICATIONS);
+    await game.settings.set(MODULE_ID, SETTINGS.NOTIFICATIONS,
+      { ...prefs, questNoteEnabled: !prefs.questNoteEnabled });
+    this.render();
   }
 
   static async _onOpenSettings(event, target) {

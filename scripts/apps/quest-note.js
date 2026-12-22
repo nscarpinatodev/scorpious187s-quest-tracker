@@ -1,7 +1,6 @@
 import { MODULE_ID, SETTINGS } from '../constants.js';
 import { QuestStore } from '../data/quest-store.js';
 import { ThemeManager } from '../theme-manager.js';
-import { getTheme } from '../data/theme-presets.js';
 import { enrichDescription } from '../helpers.js';
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
@@ -63,7 +62,8 @@ export class QuestNoteApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const ctx   = await super._prepareContext(options);
     const quest  = this.quest;
     const themeId = ThemeManager.activeThemeId();
-    const theme  = getTheme(themeId);
+    // The theme on this user's screen, which is their HUD's while they match it
+    const theme  = ThemeManager.current();
 
     const { type = 'quest', status, objectiveText } = this._noteOptions;
 

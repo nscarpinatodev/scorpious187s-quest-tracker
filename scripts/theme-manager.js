@@ -21,7 +21,7 @@ export class ThemeManager {
     return LibThemeManager.apply(themeId);
   }
 
-  /** The active theme object from the shared catalog. */
+  /** The theme on this user's screen: the family theme, or their HUD's while they match it. */
   static current() {
     return LibThemeManager.getActiveTheme();
   }

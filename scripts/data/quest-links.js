@@ -25,9 +25,9 @@ export function dropTypeFor(documentName) {
   return Object.keys(DOCUMENT_NAMES).find(type => DOCUMENT_NAMES[type] === documentName) ?? null;
 }
 
-/** A scene's background image. v14 keeps it on the scene's levels. */
+/** A scene's background image, which belongs to the scene's levels. */
 function sceneImage(scene) {
-  return ('initialLevel' in scene ? scene.initialLevel?.background?.src : scene.background?.src) ?? '';
+  return scene.initialLevel?.background?.src ?? '';
 }
 
 /**
